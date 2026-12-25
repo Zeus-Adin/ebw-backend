@@ -22,6 +22,7 @@ export const COLLECTIONS = Object.freeze([
 const MAX_PAGE_SIZE = 100;
 const MAX_BATCH_SIZE = 100;
 const BINARY_COLLECTIONS = new Set(["media_blobs"]);
+const FLUSHABLE_COLLECTIONS = COLLECTIONS.filter((collection) => collection !== "users");
 
 export function createApp({ database, apiKey, clock = Date.now }) {
   if (!database || typeof database.collection !== "function") {
@@ -50,6 +51,22 @@ export function createApp({ database, apiKey, clock = Date.now }) {
     }
     next();
   });
+
+  app.post("/v1/sync/flush", asyncRoute(async (request, response) => {
+    if (request.body?.confirmation !== "DELETE_SYNCED_DATA") {
+      throw new HttpError(400, "Explicit data-flush confirmation is required");
+    }
+
+    const deleted = {};
+    let deletedCount = 0;
+    for (const collectionName of FLUSHABLE_COLLECTIONS) {
+      const result = await database.collection(collectionName).deleteMany({});
+      const count = result.deletedCount ?? 0;
+      deleted[collectionName] = count;
+      deletedCount += count;
+    }
+    response.json({ deleted, deletedCount });
+  }));
 
   app.get("/v1/sync/:collection", asyncRoute(async (request, response) => {
     const { collection, since, afterSyncAt, afterId, limit } = parsePageQuery(request);

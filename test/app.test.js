@@ -12,6 +12,14 @@ const mediaRecords = [
   { _id: "media_blobs:photo.jpg", path: "photo.jpg", bytes: new Binary(Buffer.from("photo")), syncAt: 10 },
 ];
 let capturedOperations = [];
+const remoteCounts = new Map([
+  ["customers", 2],
+  ["users", 1],
+  ["loans", 3],
+  ["payments", 4],
+  ["unrelated_collection", 5],
+]);
+const deletedCollections = [];
 let server;
 let baseUrl;
 
@@ -45,6 +53,13 @@ const database = {
       async bulkWrite(operations) {
         capturedOperations = operations;
         return { matchedCount: 1, modifiedCount: 1, upsertedCount: 0 };
+      },
+      async deleteMany(filter) {
+        assert.deepEqual(filter, {});
+        deletedCollections.push(name);
+        const deletedCount = remoteCounts.get(name) ?? 0;
+        remoteCounts.set(name, 0);
+        return { deletedCount };
       },
     };
   },
@@ -138,4 +153,46 @@ test("media bytes are validated and converted to MongoDB binary", async () => {
     body: JSON.stringify({ documents: [{ _id: "media_blobs:bad", bytes: "not base64!" }] }),
   });
   assert.equal(invalidResponse.status, 400);
+});
+
+test("flush requires authorization and explicit confirmation, clears synced data, and keeps users", async () => {
+  deletedCollections.length = 0;
+  const unauthorized = await fetch(`${baseUrl}/v1/sync/flush`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ confirmation: "DELETE_SYNCED_DATA" }),
+  });
+  assert.equal(unauthorized.status, 401);
+  assert.deepEqual(deletedCollections, []);
+
+  const unconfirmed = await fetch(`${baseUrl}/v1/sync/flush`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${API_KEY}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ confirmation: "yes" }),
+  });
+  assert.equal(unconfirmed.status, 400);
+  assert.deepEqual(deletedCollections, []);
+
+  const response = await fetch(`${baseUrl}/v1/sync/flush`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${API_KEY}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ confirmation: "DELETE_SYNCED_DATA" }),
+  });
+  const result = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(result.deletedCount, 9);
+  assert.equal(result.deleted.users, undefined);
+  assert.equal(result.deleted.customers, 2);
+  assert.equal(result.deleted.loans, 3);
+  assert.equal(remoteCounts.get("users"), 1);
+  assert.equal(remoteCounts.get("unrelated_collection"), 5);
+  assert.ok(!deletedCollections.includes("users"));
+  assert.ok(!deletedCollections.includes("unrelated_collection"));
 });
