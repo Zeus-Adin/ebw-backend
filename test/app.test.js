@@ -10,6 +10,8 @@ const records = [
 ];
 const mediaRecords = [
   { _id: "media_blobs:photo.jpg", path: "photo.jpg", bytes: new Binary(Buffer.from("photo")), syncAt: 10 },
+  { _id: "media_blobs:media/system/company-signature.png", path: "media/system/company-signature.png" },
+  { _id: "media_blobs:branding/company-logo.png", path: "branding/company-logo.png" },
 ];
 let capturedOperations = [];
 const remoteCounts = new Map([
@@ -55,8 +57,18 @@ const database = {
         return { matchedCount: 1, modifiedCount: 1, upsertedCount: 0 };
       },
       async deleteMany(filter) {
-        assert.deepEqual(filter, {});
         deletedCollections.push(name);
+        if (name === "media_blobs") {
+          assert.deepEqual(filter, { path: { $not: /^(?:media\/system\/|branding\/)/ } });
+          const previousCount = mediaRecords.length;
+          for (let index = mediaRecords.length - 1; index >= 0; index--) {
+            if (!/^(?:media\/system\/|branding\/)/.test(mediaRecords[index].path)) {
+              mediaRecords.splice(index, 1);
+            }
+          }
+          return { deletedCount: previousCount - mediaRecords.length };
+        }
+        assert.deepEqual(filter, {});
         const deletedCount = remoteCounts.get(name) ?? 0;
         remoteCounts.set(name, 0);
         return { deletedCount };
@@ -187,12 +199,17 @@ test("flush requires authorization and explicit confirmation, clears synced data
   const result = await response.json();
 
   assert.equal(response.status, 200);
-  assert.equal(result.deletedCount, 9);
+  assert.equal(result.deletedCount, 10);
   assert.equal(result.deleted.users, undefined);
   assert.equal(result.deleted.customers, 2);
   assert.equal(result.deleted.loans, 3);
+  assert.equal(result.deleted.media_blobs, 1);
   assert.equal(remoteCounts.get("users"), 1);
   assert.equal(remoteCounts.get("unrelated_collection"), 5);
   assert.ok(!deletedCollections.includes("users"));
   assert.ok(!deletedCollections.includes("unrelated_collection"));
+  assert.deepEqual(mediaRecords.map((record) => record.path).sort(), [
+    "branding/company-logo.png",
+    "media/system/company-signature.png",
+  ]);
 });

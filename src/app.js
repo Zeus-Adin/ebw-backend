@@ -22,7 +22,10 @@ export const COLLECTIONS = Object.freeze([
 const MAX_PAGE_SIZE = 100;
 const MAX_BATCH_SIZE = 100;
 const BINARY_COLLECTIONS = new Set(["media_blobs"]);
-const FLUSHABLE_COLLECTIONS = COLLECTIONS.filter((collection) => collection !== "users");
+const FLUSHABLE_COLLECTIONS = COLLECTIONS.filter(
+  (collection) => collection !== "users" && collection !== "media_blobs",
+);
+const PRESERVED_MEDIA_PATHS = /^(?:media\/system\/|branding\/)/;
 
 export function createApp({ database, apiKey, clock = Date.now }) {
   if (!database || typeof database.collection !== "function") {
@@ -65,6 +68,11 @@ export function createApp({ database, apiKey, clock = Date.now }) {
       deleted[collectionName] = count;
       deletedCount += count;
     }
+    const mediaResult = await database.collection("media_blobs").deleteMany({
+      path: { $not: PRESERVED_MEDIA_PATHS },
+    });
+    deleted.media_blobs = mediaResult.deletedCount ?? 0;
+    deletedCount += deleted.media_blobs;
     response.json({ deleted, deletedCount });
   }));
 

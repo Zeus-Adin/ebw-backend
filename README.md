@@ -40,6 +40,6 @@ For container platforms, build using the included `Dockerfile` and set the envir
 - `GET /health` checks that the process is responding.
 - `GET /v1/sync/:collection?since=<milliseconds>&limit=<count>[&afterSyncAt=<milliseconds>&afterId=<id>]` fetches a page of records newer than the client's last successful sync.
 - `POST /v1/sync/:collection` accepts `{ "documents": [...] }` and upserts records. The server stamps `syncAt`; clients cannot choose the timestamp.
-- `POST /v1/sync/flush` accepts `{ "confirmation": "DELETE_SYNCED_DATA" }` and permanently deletes documents from the sync collections, except `users` so app login accounts remain. This action is called only after an administrator confirms a flush in a client.
+- `POST /v1/sync/flush` accepts `{ "confirmation": "DELETE_SYNCED_DATA" }` and permanently deletes documents from the sync collections, except `users` and `media_blobs` under `media/system/` or `branding/`. Login accounts and company branding assets remain. This action is called only after an administrator confirms a flush in a client.
 
 All `/v1` requests require `Authorization: Bearer <SYNC_API_KEY>`. Only the app's sync collections are accepted. Binary `media_blobs.bytes` values travel as base64 JSON and are stored as MongoDB binary data.
