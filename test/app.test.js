@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { Binary } from "mongodb";
-import { createApp } from "../src/app.js";
+import { COLLECTIONS, createApp } from "../src/app.js";
 
 const API_KEY = "test-sync-api-key-that-is-at-least-32-characters";
 const records = [
@@ -208,6 +208,10 @@ test("flush requires authorization and explicit confirmation, clears synced data
   assert.equal(remoteCounts.get("unrelated_collection"), 5);
   assert.ok(!deletedCollections.includes("users"));
   assert.ok(!deletedCollections.includes("unrelated_collection"));
+  assert.deepEqual(
+    deletedCollections.slice().sort(),
+    COLLECTIONS.filter((name) => name !== "users").slice().sort(),
+  );
   assert.deepEqual(mediaRecords.map((record) => record.path).sort(), [
     "branding/company-logo.png",
     "media/system/company-signature.png",
