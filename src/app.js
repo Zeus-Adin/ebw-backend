@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import express from "express";
 import { Binary } from "mongodb";
+import { sendTermiiSms, TermiiApiError } from "./termii.js";
 
 export const COLLECTIONS = Object.freeze([
   "customers",
@@ -27,7 +28,13 @@ const FLUSHABLE_COLLECTIONS = COLLECTIONS.filter(
 );
 const PRESERVED_MEDIA_PATHS = /^(?:media\/system\/|branding\/)/;
 
-export function createApp({ database, apiKey, clock = Date.now }) {
+export function createApp({
+  database,
+  apiKey,
+  clock = Date.now,
+  termiiConfig = null,
+  smsFetch = globalThis.fetch,
+}) {
   if (!database || typeof database.collection !== "function") {
     throw new TypeError("A MongoDB database handle is required");
   }
@@ -54,6 +61,24 @@ export function createApp({ database, apiKey, clock = Date.now }) {
     }
     next();
   });
+
+  app.get("/v1/sms/status", (_request, response) => {
+    response.json({ configured: Boolean(termiiConfig) });
+  });
+
+  app.post("/v1/sms/send", asyncRoute(async (request, response) => {
+    if (!termiiConfig) {
+      throw new HttpError(409, "Termii SMS is not configured on the backend");
+    }
+    const { recipients, message } = parseSmsRequest(request.body);
+    try {
+      await sendTermiiSms(termiiConfig, recipients, message, smsFetch);
+    } catch (error) {
+      if (error instanceof TermiiApiError) throw new HttpError(502, error.message);
+      throw error;
+    }
+    response.json({ sent: true, sentCount: recipients.length });
+  }));
 
   app.post("/v1/sync/flush", asyncRoute(async (request, response) => {
     if (request.body?.confirmation !== "DELETE_SYNCED_DATA") {
@@ -177,6 +202,30 @@ export function createApp({ database, apiKey, clock = Date.now }) {
   });
 
   return app;
+}
+
+function parseSmsRequest(body) {
+  const rawRecipients = body?.recipients;
+  if (!Array.isArray(rawRecipients) || rawRecipients.length < 1 || rawRecipients.length > 100) {
+    throw new HttpError(400, "recipients must contain 1 to 100 phone numbers");
+  }
+  if (typeof body.message !== "string" || !body.message.trim() || body.message.length > 2_000) {
+    throw new HttpError(400, "message must contain 1 to 2000 characters");
+  }
+
+  const recipients = [...new Set(rawRecipients.map(normalizeNigerianPhone))];
+  if (recipients.length === 0) throw new HttpError(400, "At least one valid recipient is required");
+  return { recipients, message: body.message.trim() };
+}
+
+function normalizeNigerianPhone(value) {
+  if (typeof value !== "string") {
+    throw new HttpError(400, "Each recipient must be a Nigerian phone number");
+  }
+  const digits = value.replace(/\D/g, "");
+  if (/^0\d{10}$/.test(digits)) return `234${digits.slice(1)}`;
+  if (/^234\d{10}$/.test(digits)) return digits;
+  throw new HttpError(400, "Recipients must use a valid Nigerian local or international phone number");
 }
 
 function parsePageQuery(request) {

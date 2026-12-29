@@ -22,6 +22,7 @@ const remoteCounts = new Map([
   ["unrelated_collection", 5],
 ]);
 const deletedCollections = [];
+const smsCalls = [];
 let server;
 let baseUrl;
 
@@ -78,7 +79,21 @@ const database = {
 };
 
 before(async () => {
-  server = createApp({ database, apiKey: API_KEY, clock: () => 1234 })
+  server = createApp({
+    database,
+    apiKey: API_KEY,
+    clock: () => 1234,
+    termiiConfig: {
+      baseUrl: "https://api.ng.termii.com",
+      apiKey: "test-termii-api-key",
+      senderId: "LoanOffice",
+      channel: "dnd",
+    },
+    smsFetch: async (url, options) => {
+      smsCalls.push({ url, options: JSON.parse(options.body) });
+      return new Response(JSON.stringify({ code: "ok" }), { status: 200 });
+    },
+  })
     .listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -91,6 +106,85 @@ after(async () => {
 test("sync endpoints reject requests without the configured bearer key", async () => {
   const response = await fetch(`${baseUrl}/v1/sync/customers?since=0`);
   assert.equal(response.status, 401);
+});
+
+test("SMS status requires the sync bearer key and never reveals provider credentials", async () => {
+  const unauthorized = await fetch(`${baseUrl}/v1/sms/status`);
+  assert.equal(unauthorized.status, 401);
+
+  const response = await fetch(`${baseUrl}/v1/sms/status`, {
+    headers: { authorization: `Bearer ${API_KEY}` },
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { configured: true });
+});
+
+test("bulk SMS uses Termii with normalized, unique Nigerian recipients", async () => {
+  const response = await fetch(`${baseUrl}/v1/sms/send`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${API_KEY}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      recipients: ["0803 000 0001", "+234 803 000 0001", "2348030000002"],
+      message: "Your loan payment is due",
+    }),
+  });
+  const result = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(result, { sent: true, sentCount: 2 });
+  assert.equal(smsCalls.length, 1);
+  assert.equal(smsCalls[0].url, "https://api.ng.termii.com/api/sms/send");
+  assert.deepEqual(smsCalls[0].options, {
+    api_key: "test-termii-api-key",
+    to: ["2348030000001", "2348030000002"],
+    from: "LoanOffice",
+    sms: "Your loan payment is due",
+    type: "plain",
+    channel: "dnd",
+  });
+});
+
+test("SMS rejects invalid recipient counts without calling Termii", async () => {
+  const callCount = smsCalls.length;
+  const response = await fetch(`${baseUrl}/v1/sms/send`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${API_KEY}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ recipients: Array(101).fill("08030000001"), message: "Reminder" }),
+  });
+
+  assert.equal(response.status, 400);
+  assert.equal(smsCalls.length, callCount);
+});
+
+test("SMS status reports unconfigured and send is rejected when Termii credentials are absent", async () => {
+  const unconfiguredServer = createApp({ database, apiKey: API_KEY }).listen(0, "127.0.0.1");
+  await new Promise((resolve) => unconfiguredServer.once("listening", resolve));
+  const unconfiguredUrl = `http://127.0.0.1:${unconfiguredServer.address().port}`;
+  try {
+    const status = await fetch(`${unconfiguredUrl}/v1/sms/status`, {
+      headers: { authorization: `Bearer ${API_KEY}` },
+    });
+    assert.deepEqual(await status.json(), { configured: false });
+
+    const send = await fetch(`${unconfiguredUrl}/v1/sms/send`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${API_KEY}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ recipients: ["08030000001"], message: "Reminder" }),
+    });
+    assert.equal(send.status, 409);
+  } finally {
+    await new Promise((resolve, reject) =>
+      unconfiguredServer.close((error) => error ? reject(error) : resolve()));
+  }
 });
 
 test("pull returns incremental documents and a stable pagination cursor", async () => {

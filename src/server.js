@@ -1,11 +1,13 @@
 import "dotenv/config";
 import { MongoClient } from "mongodb";
 import { createApp } from "./app.js";
+import { termiiConfigFromEnv } from "./termii.js";
 
 const mongoUri = process.env.MONGO_URI;
 const databaseName = process.env.MONGO_DATABASE;
 const apiKey = process.env.SYNC_API_KEY;
 const port = Number(process.env.PORT ?? 3000);
+const termiiConfig = termiiConfigFromEnv();
 
 if (!mongoUri || !databaseName || !apiKey || apiKey.length < 32) {
   throw new Error("Set MONGO_URI, MONGO_DATABASE, and a 32+ character SYNC_API_KEY");
@@ -37,7 +39,7 @@ async function start() {
   }
 
   const database = client.db(databaseName);
-  const server = createApp({ database, apiKey }).listen(port, "0.0.0.0", () => {
+  const server = createApp({ database, apiKey, termiiConfig }).listen(port, "0.0.0.0", () => {
     console.log(`Sync API listening on port ${port}`);
   });
 

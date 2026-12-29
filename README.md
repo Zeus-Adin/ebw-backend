@@ -10,6 +10,10 @@ Requires Node.js 22.12 or newer. Copy `.env.example` to `.env`, then set:
 - `MONGO_DATABASE`: the database name, for example `empire`.
 - `SYNC_API_KEY`: a private random secret of at least 32 characters.
 - `PORT`: optional; defaults to `3000`.
+- `TERMII_BASE_URL`, `TERMII_API_KEY`, and `TERMII_SENDER_ID`: optional; configure all three to send bulk SMS through Termii. The base URL is the account-specific HTTPS origin from the Termii dashboard.
+- `TERMII_CHANNEL`: optional; defaults to `dnd` when Termii is configured. Termii must enable the DND route for the account.
+
+If Termii settings are omitted, EBW opens the device's SMS composer instead. Keep the Termii key only in the backend `.env`; it is never returned by the API or stored in the Android app. The backend accepts up to 100 Nigerian recipients per message request.
 
 Generate a key with:
 
@@ -41,5 +45,7 @@ For container platforms, build using the included `Dockerfile` and set the envir
 - `GET /v1/sync/:collection?since=<milliseconds>&limit=<count>[&afterSyncAt=<milliseconds>&afterId=<id>]` fetches a page of records newer than the client's last successful sync.
 - `POST /v1/sync/:collection` accepts `{ "documents": [...] }` and upserts records. The server stamps `syncAt`; clients cannot choose the timestamp.
 - `POST /v1/sync/flush` accepts `{ "confirmation": "DELETE_SYNCED_DATA" }` and permanently deletes documents from every sync collection except `users` and system/branding paths in `media_blobs`. Login accounts and system/company branding assets remain. This action is called only after an administrator confirms a flush in a client.
+- `GET /v1/sms/status` reports whether Termii is configured without exposing credentials.
+- `POST /v1/sms/send` accepts `{ "recipients": ["08030000001"], "message": "..." }`, normalizes Nigerian local-format phone numbers, and submits the message using the configured Termii sender ID and channel.
 
 All `/v1` requests require `Authorization: Bearer <SYNC_API_KEY>`. Only the app's sync collections are accepted. Binary `media_blobs.bytes` values travel as base64 JSON and are stored as MongoDB binary data.
