@@ -18,13 +18,17 @@ export const COLLECTIONS = Object.freeze([
   "loan_rollovers",
   "interest_omissions",
   "media_blobs",
+  "app_branding",
 ]);
 
 const MAX_PAGE_SIZE = 100;
 const MAX_BATCH_SIZE = 100;
-const BINARY_COLLECTIONS = new Set(["media_blobs"]);
+const BINARY_COLLECTIONS = new Set(["media_blobs", "app_branding"]);
 const FLUSHABLE_COLLECTIONS = COLLECTIONS.filter(
-  (collection) => collection !== "users" && collection !== "media_blobs",
+  (collection) =>
+    collection !== "users" &&
+    collection !== "media_blobs" &&
+    collection !== "app_branding",
 );
 const PRESERVED_MEDIA_PATHS = /^(?:media\/system\/|branding\/)/;
 
@@ -65,6 +69,35 @@ export function createApp({
   app.get("/v1/sms/status", (_request, response) => {
     response.json({ configured: Boolean(termiiConfig) });
   });
+
+  app.get("/v1/app-branding", asyncRoute(async (_request, response) => {
+    const row = await database.collection("app_branding").findOne({ _id: "app_branding:1" });
+    response.json(appBrandingResponse(row));
+  }));
+
+  app.put("/v1/app-branding", asyncRoute(async (request, response) => {
+    const branding = parseAppBranding(request.body);
+    const stored = {
+      _id: "app_branding:1",
+      id: 1,
+      company_name: branding.companyName,
+      app_name: branding.appName,
+      motto: branding.motto,
+      address: branding.address,
+      phone1: branding.phone1,
+      phone2: branding.phone2,
+      logo_mime_type: branding.logoBase64 ? "image/jpeg" : null,
+      logo_bytes: branding.logoBase64 ? new Binary(Buffer.from(branding.logoBase64, "base64")) : null,
+      updated_at: branding.updatedAt,
+      syncAt: Date.now(),
+    };
+    await database.collection("app_branding").replaceOne(
+      { _id: "app_branding:1" },
+      stored,
+      { upsert: true },
+    );
+    response.json(appBrandingResponse(stored));
+  }));
 
   app.post("/v1/sms/send", asyncRoute(async (request, response) => {
     if (!termiiConfig) {
@@ -152,14 +185,15 @@ export function createApp({
       }
 
       const stored = { ...document, syncAt };
-      if (BINARY_COLLECTIONS.has(collection) && typeof stored.bytes === "string") {
-        if (!isBase64(stored.bytes)) {
-          throw new HttpError(400, "media_blobs.bytes must be valid base64");
+      const binaryField = collection === "app_branding" ? "logo_bytes" : "bytes";
+      if (BINARY_COLLECTIONS.has(collection) && typeof stored[binaryField] === "string") {
+        if (!isBase64(stored[binaryField])) {
+          throw new HttpError(400, `${collection}.${binaryField} must be valid base64`);
         }
         try {
-          stored.bytes = new Binary(Buffer.from(stored.bytes, "base64"));
+          stored[binaryField] = new Binary(Buffer.from(stored[binaryField], "base64"));
         } catch {
-          throw new HttpError(400, "media_blobs.bytes must be valid base64");
+          throw new HttpError(400, `${collection}.${binaryField} must be valid base64`);
         }
       }
       return {
@@ -209,6 +243,7 @@ function parseSmsRequest(body) {
   if (!Array.isArray(rawRecipients) || rawRecipients.length < 1 || rawRecipients.length > 100) {
     throw new HttpError(400, "recipients must contain 1 to 100 phone numbers");
   }
+
   if (typeof body.message !== "string" || !body.message.trim() || body.message.length > 2_000) {
     throw new HttpError(400, "message must contain 1 to 2000 characters");
   }
@@ -216,6 +251,49 @@ function parseSmsRequest(body) {
   const recipients = [...new Set(rawRecipients.map(normalizeNigerianPhone))];
   if (recipients.length === 0) throw new HttpError(400, "At least one valid recipient is required");
   return { recipients, message: body.message.trim() };
+}
+
+function parseAppBranding(body) {
+  const stringField = (name) => {
+    if (typeof body?.[name] !== "string") throw new HttpError(400, `${name} must be a string`);
+    return body[name].trim();
+  };
+  const updatedAt = body?.updatedAt;
+  if (!Number.isSafeInteger(updatedAt) || updatedAt < 0) {
+    throw new HttpError(400, "updatedAt must be a non-negative integer");
+  }
+  const logoBase64 = body?.logoBase64;
+  if (logoBase64 !== "" && typeof logoBase64 !== "string") {
+    throw new HttpError(400, "logoBase64 must be a base64 string");
+  }
+  if (logoBase64 && !isBase64(logoBase64)) {
+    throw new HttpError(400, "logoBase64 must be valid base64");
+  }
+  return {
+    companyName: stringField("companyName"),
+    appName: stringField("appName"),
+    motto: stringField("motto"),
+    address: stringField("address"),
+    phone1: stringField("phone1"),
+    phone2: stringField("phone2"),
+    logoBase64: logoBase64 || "",
+    updatedAt,
+  };
+}
+
+function appBrandingResponse(row) {
+  const logo = row?.logoBytes ?? row?.logo_bytes;
+  const logoBytes = logo?.value ? logo.value() : logo?.buffer ?? logo;
+  return {
+    companyName: row?.companyName ?? row?.company_name ?? "",
+    appName: row?.appName ?? row?.app_name ?? "",
+    motto: row?.motto ?? "",
+    address: row?.address ?? "",
+    phone1: row?.phone1 ?? "",
+    phone2: row?.phone2 ?? "",
+    logoBase64: logoBytes ? Buffer.from(logoBytes).toString("base64") : "",
+    updatedAt: Number(row?.updatedAt ?? row?.updated_at ?? 0),
+  };
 }
 
 function normalizeNigerianPhone(value) {
@@ -275,12 +353,13 @@ function parseCollection(value) {
 
 function toApiDocument(document, collection) {
   const apiDocument = { ...document };
-  if (BINARY_COLLECTIONS.has(collection) && apiDocument.bytes !== undefined) {
-    const bytes = apiDocument.bytes instanceof Binary
-      ? apiDocument.bytes.value()
-      : apiDocument.bytes;
+  const binaryField = collection === "app_branding" ? "logo_bytes" : "bytes";
+  if (BINARY_COLLECTIONS.has(collection) && apiDocument[binaryField] !== undefined) {
+    const bytes = apiDocument[binaryField] instanceof Binary
+      ? apiDocument[binaryField].value()
+      : apiDocument[binaryField];
     if (Buffer.isBuffer(bytes)) {
-      apiDocument.bytes = bytes.toString("base64");
+      apiDocument[binaryField] = bytes.toString("base64");
     }
   }
   return apiDocument;

@@ -14,6 +14,7 @@ const mediaRecords = [
   { _id: "media_blobs:branding/company-logo.png", path: "branding/company-logo.png" },
 ];
 let capturedOperations = [];
+let appBrandingRow;
 const remoteCounts = new Map([
   ["customers", 2],
   ["users", 1],
@@ -29,6 +30,17 @@ let baseUrl;
 const database = {
   collection(name) {
     return {
+      async findOne(query) {
+        if (name === "app_branding" && query._id === "app_branding:1") return appBrandingRow;
+        return null;
+      },
+      async replaceOne(filter, replacement) {
+        if (name === "app_branding" && filter._id === "app_branding:1") {
+          appBrandingRow = replacement;
+          return { matchedCount: 1, modifiedCount: 1, upsertedCount: 0 };
+        }
+        throw new Error("Unexpected replaceOne");
+      },
       find(query) {
         const source = name === "media_blobs" ? mediaRecords : records;
         let matches = source.filter((record) => record.syncAt > query.syncAt.$gt);
@@ -115,8 +127,46 @@ test("SMS status requires the sync bearer key and never reveals provider credent
   const response = await fetch(`${baseUrl}/v1/sms/status`, {
     headers: { authorization: `Bearer ${API_KEY}` },
   });
+
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { configured: true });
+});
+
+test("app branding round-trips through the dedicated endpoint", async () => {
+  const response = await fetch(`${baseUrl}/v1/app-branding`, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${API_KEY}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      companyName: "Northstar Lending",
+      appName: "Northstar Loan Office",
+      motto: "Building brighter futures",
+      address: "12 Market Road",
+      phone1: "08000000001",
+      phone2: "08000000002",
+      logoBase64: "",
+      updatedAt: 123456,
+    }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    companyName: "Northstar Lending",
+    appName: "Northstar Loan Office",
+    motto: "Building brighter futures",
+    address: "12 Market Road",
+    phone1: "08000000001",
+    phone2: "08000000002",
+    logoBase64: "",
+    updatedAt: 123456,
+  });
+
+  const status = await fetch(`${baseUrl}/v1/app-branding`, {
+    headers: { authorization: `Bearer ${API_KEY}` },
+  });
+  assert.equal(status.status, 200);
+  assert.equal((await status.json()).appName, "Northstar Loan Office");
 });
 
 test("bulk SMS uses Termii with normalized, unique Nigerian recipients", async () => {
